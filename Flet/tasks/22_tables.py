@@ -23,30 +23,38 @@ STUDENTS = [
 KEYS = ["name", "absences", "grade"]
 
 def main(page: ft.Page):
-    def make_rows():
-        return [ft.DataRow(cells=[
-            ft.DataCell(ft.Text(s["name"])),
-            ft.DataCell(ft.Text(int(s["absences"]))),
-            ft.DataCell(ft.Text(float(s["grade"]))),
-        ]) for s in STUDENTS]
+    def make_rows(students):
+        return [
+            ft.DataRow(cells=[
+                ft.DataCell(ft.Text(s["name"])),
+                ft.DataCell(ft.Text(str(s["absences"]))),
+                ft.DataCell(ft.Text(str(s["grade"]))),
+            ])
+            for s in students
+        ]
 
     def on_sort(e: ft.DataColumnSortEvent):
-        table.rows = make_rows(
-            sorted(STUDENTS, key=lambda s: s[KEYS[e.column_index]], reverse=not e.ascending)
-        )
+        # e.column_index — какой столбец кликнули, e.ascending — направление
+        key = KEYS[e.column_index]
+        sorted_students = sorted(STUDENTS, key=lambda s: s[key],
+                                 reverse=not e.ascending)
+        table.rows = make_rows(sorted_students)
+        table.sort_column_index = e.column_index
+        table.sort_ascending = e.ascending
         page.update()
 
-    table = ft.DataTable(columns=[
-        ft.DataColumn(label=ft.Text("Студент")),
-        ft.DataColumn(label=ft.Text("Пропуски")),
-        ft.DataColumn(label=ft.Text("Средний балл")),
-    ], sort_column_index=1,  
+    table = ft.DataTable(
+        columns=[
+            ft.DataColumn(label=ft.Text("Студент"), on_sort=on_sort),
+            ft.DataColumn(label=ft.Text("Пропуски"), on_sort=on_sort),
+            ft.DataColumn(label=ft.Text("Средний балл"), on_sort=on_sort),
+        ],
+        sort_column_index=1,   # изначально сортируем по «Пропускам»
         sort_ascending=True,
-        rows=make_rows(STUDENTS), #sort = sorted(STUDENTS, key=lambda g: g[table.value], reverse = table.value)
+        rows=make_rows(STUDENTS),
     )
-    page.add(ft.Row(scroll=ft.ScrollMode.AUTO, controls=[table]))
-    # TODO: третий столбец, больше студентов и обработчик on_sort.
 
+    page.add(ft.Row(scroll=ft.ScrollMode.AUTO, controls=[table]))
 
 if __name__ == "__main__":
     ft.run(main)
