@@ -2,6 +2,13 @@
 # ЗАДАЧА: сервис-деск колледжа с Flet и PostgreSQL.
 # Перед началом: lessons/28_capstone.md и db/README.md.
 # TODO помечает операции, которые предстоит реализовать самостоятельно.
+"""
+Реализуйте создание заявки: проблема, кабинет, статус, уникальный id.
+Добавьте фильтры по тексту и статусу, сортировку по id.
+Разместите список и отдельный экран/маршрут подробностей; добавьте редактирование статуса.
+Добавьте подтверждение удаления, SQL-операции INSERT, SELECT, UPDATE, DELETE в PostgreSQL и восстановление данных после перезапуска.
+Проверьте адаптивность, пустые состояния и обработку ошибочного ввода.
+"""
 
 """Стартовый каркас: UI запускается, а SQL/CRUD и маршруты дописывает студент."""
 from dataclasses import dataclass
@@ -40,35 +47,66 @@ def initialize_db() -> None:
     # title TEXT NOT NULL, room VARCHAR(20) NOT NULL,
     # status TEXT NOT NULL DEFAULT 'Новая', created_at TIMESTAMPTZ DEFAULT now().
     # Добавьте CHECK, ограничивающий возможные значения status.
-    pass
+    with open_connection() as conn, conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS tickets (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+                room VARCHAR(20) NOT NULL CHECK (length(trim(room)) > 0),
+                status TEXT NOT NULL DEFAULT 'Новая'
+                    CHECK (status IN ('Новая', 'В работе', 'Закрыта')),
+                created_at TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        conn.commit()
 
 
 def load_tickets() -> list[Ticket]:
     # TODO: SELECT id, title, room, status, created_at FROM tickets ORDER BY id.
     # Преобразуйте строки из cur.fetchall() в список объектов Ticket.
-    return []
-
+    with open_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, title, room, status, created_at FROM tickets ORDER BY id")
+        return [
+            Ticket(id=row[0], title=row[1], room=row[2], status=row[3], created_at=row[4])
+            for row in cur.fetchall()
+        ]
 
 def insert_ticket(title: str, room: str) -> int | None:
     # TODO: INSERT ... VALUES (%s, %s) RETURNING id.
     # Верните созданный id; если нужна проверка полей, выполните её до INSERT.
-    return None
+    title, room = title.strip(), room.strip()
+    if not title or not room:
+        return None
+    with open_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO tickets (title, room) VALUES (%s, %s) RETURNING id",
+            (title, room),
+        )
+        new_id = cur.fetchone()[0]
+        conn.commit()
+        return new_id
 
 
 def update_ticket_status(ticket_id: int, new_status: str) -> None:
     # TODO: UPDATE ... WHERE id = %s; проверьте значение new_status.
-    pass
+    if new_status not in STATUSES:
+        raise ValueError("Недопустимый статус")
+    with open_connection() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE tickets SET status = %s WHERE id = %s", (new_status, ticket_id))
+        conn.commit()
 
 
 def delete_ticket(ticket_id: int) -> None:
     # TODO: DELETE ... WHERE id = %s; покажите подтверждение в UI.
-    pass
+    with open_connection() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM tickets WHERE id = %s", (ticket_id,))
+        conn.commit()
 
 
 def main(page: ft.Page) -> None:
     page.title = "Сервис-деск колледжа — PostgreSQL"
     page.theme = ft.Theme(color_scheme_seed=ft.Colors.INDIGO)
-    error = ft.Text()
+    error = ft.Text(color=ft.Colors.RED)
     tickets: list[Ticket] = []
     try:
         initialize_db()
@@ -82,21 +120,69 @@ def main(page: ft.Page) -> None:
     listing = ft.Column(spacing=8)
     info = ft.Text()
 
+    status_filter = ft.Dropdown(
+        label="Статус",
+        options=[ft.dropdown.Option("Все")] + [ft.dropdown.Option(s) for s in STATUSES],
+        value="Все",
+    )
+
+    def refresh() -> None:
+        nonlocal tickets
+        try:
+            tickets = load_tickets()
+        except (psycopg.Error, RuntimeError) as exc:
+            error.value = f"Ошибка БД: {exc}"
+        render()
+
     def render(e=None) -> None:
         # TODO: добавьте поиск, фильтр статуса, сортировку и пустое состояние.
         # TODO: кнопки перехода к деталям и удаления с подтверждением.
+        q, st = (search.value or "").strip().lower(), status_filter.value or "Все"
+        rows = sorted(
+            [t for t in tickets
+             if (q in t.title.lower() or q in t.room.lower())
+             and (st == "Все" or t.status == st)],
+            key=lambda t: t.id,
+        )
+
         listing.controls = [
-            ft.Card(content=ft.Container(padding=10,
-                content=ft.Text(f"#{ticket.id} {ticket.title} — {ticket.status}")))
-            for ticket in tickets
-        ]
-        info.value = f"Всего заявок: {len(tickets)}"
+            ft.Card(content=ft.Container(padding=10, content=ft.Row([
+                ft.Text(f"#{t.id} {t.title} — {t.room} — {t.status}", expand=True),
+                ft.IconButton(ft.Icons.DELETE, on_click=lambda e, i=t.id: confirm_delete(i)),
+            ])))
+            for t in rows
+        ] or [ft.Text("Заявок нет" if tickets else "Ничего не найдено")]
+        info.value = f"Показано: {len(rows)} из {len(tickets)}"
+        page.update()
 
     def create_ticket(e) -> None:
         # TODO: проверьте форму, вызовите insert_ticket(title.value, room.value),
         # перечитайте записи из PostgreSQL и перерисуйте список.
         # Не храните изменения только в локальном списке tickets.
-        pass
+        if not title.value.strip() or not room.value.strip():
+            error.value = "Заполните описание и кабинет"
+            page.update()
+            return
+        error.value = ""
+        try:
+            insert_ticket(title.value, room.value)
+        except psycopg.Error as exc:
+            error.value = f"Ошибка сохранения: {exc}"
+        title.value = room.value = ""
+        refresh()
+
+
+
+    def confirm_delete(i: int) -> None:
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(f"Удалить заявку {i}?"),
+            actions=[
+                ft.TextButton("Удалить", on_click=lambda e: (page.pop_dialog(), delete_ticket(i), refresh())),
+                ft.TextButton("Отмена", on_click=lambda e: page.pop_dialog()),
+            ],
+        )
+        page.show_dialog(dlg)
 
     search.on_change = render
     render()
